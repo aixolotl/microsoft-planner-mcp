@@ -582,19 +582,35 @@ async def test_paginate_returns_empty_for_none_result():
     assert result == []
 
 
-async def test_paginate_sends_request_headers_on_next_pages():
-    # Advanced queries (list_users search/filter, list_my_groups filter) need
-    # ConsistencyLevel: eventual on every request. PageIterator sent page 2+
-    # with empty headers, so the header reached only the first page.
+def _two_page_builder() -> MagicMock:
+    """A request builder whose first page links to a second, final page.
+
+    The second request goes through the real PageIterator to
+    request_adapter.send_async, which (like the real auth provider) writes an
+    Authorization header into the request's headers.
+    """
     first = MagicMock(spec=["value", "odata_next_link"])
     first.value = [_make_task("Page 1")]
     first.odata_next_link = "https://graph.microsoft.com/v1.0/users?$skiptoken=2"
     second = MagicMock(spec=["value", "odata_next_link"])
     second.value = [_make_task("Page 2")]
     second.odata_next_link = None
+
+    async def send_async(request_info, *args, **kwargs):
+        request_info.headers.add("Authorization", "Bearer user-token")
+        return second
+
     rb = MagicMock()
     rb.get = AsyncMock(return_value=first)
-    rb.request_adapter.send_async = AsyncMock(return_value=second)
+    rb.request_adapter.send_async = AsyncMock(side_effect=send_async)
+    return rb
+
+
+async def test_paginate_sends_request_headers_on_next_pages():
+    # Advanced queries (list_users search/filter, list_my_groups filter/search)
+    # need ConsistencyLevel: eventual on every request. PageIterator sent page
+    # 2+ with empty headers, so the header reached only the first page.
+    rb = _two_page_builder()
     headers = HeadersCollection()
     headers.try_add("ConsistencyLevel", "eventual")
 
@@ -603,6 +619,21 @@ async def test_paginate_sends_request_headers_on_next_pages():
     assert [t.title for t in result] == ["Page 1", "Page 2"]
     next_request = rb.request_adapter.send_async.call_args.args[0]
     assert next_request.headers.get("consistencylevel") == {"eventual"}
+    # Copied, not shared: the bearer token written into the page-2 request
+    # must not reach the caller's headers.
+    assert headers.get_all() == {"consistencylevel": {"eventual"}}
+
+
+async def test_paginate_without_config_sends_next_pages_unchanged():
+    # Most callers pass no request configuration; page 2 is still requested
+    # and carries no headers of ours.
+    rb = _two_page_builder()
+
+    result = await PlannerService.paginate(rb)
+
+    assert [t.title for t in result] == ["Page 1", "Page 2"]
+    next_request = rb.request_adapter.send_async.call_args.args[0]
+    assert set(next_request.headers.get_all()) == {"authorization"}
 
 
 async def test_with_retry_sends_fresh_etag_in_if_match_header(make_odata_error):

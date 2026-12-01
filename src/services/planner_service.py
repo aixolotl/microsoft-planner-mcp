@@ -124,6 +124,8 @@ class PlannerService:
         Args:
             request_builder: A Graph SDK request builder that supports .get().
             request_configuration: Optional RequestConfiguration for the first request.
+                Its headers (not its query parameters, which the nextLink already
+                carries) are also sent on every next-page request.
             top: Optional ceiling on the total number of items returned across all
                 pages. When provided, iteration stops as soon as this many items
                 have been collected — even if further pages exist. When ``None``
@@ -156,8 +158,11 @@ class PlannerService:
         page_iterator = PageIterator(result, request_builder.request_adapter)
         # PageIterator requests every @odata.nextLink page with its own, empty
         # headers. Without copying them, page 2+ of an advanced query (list_users
-        # search/filter, list_my_groups filter) is sent without the required
-        # ConsistencyLevel: eventual.
+        # search/filter, list_my_groups filter/search) is sent without the
+        # required ConsistencyLevel: eventual. add_all copies them: the auth
+        # provider writes the bearer token into the iterator's headers, so
+        # sharing the caller's collection (or kiota's process-wide default one)
+        # would leak that token into other requests.
         # Docs: https://learn.microsoft.com/en-us/graph/sdks/paging#request-headers
         if request_configuration is not None:
             page_iterator.headers.add_all(request_configuration.headers)
