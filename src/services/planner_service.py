@@ -325,6 +325,35 @@ class PlannerService:
         )
 
     @classmethod
+    def select_with_filter_fields(
+        cls,
+        select: list[str] | None,
+        *,
+        filter: str | None = None,
+        search: str | None = None,
+        search_fields: list[str] | None = None,
+    ) -> list[str] | None:
+        """Add the fields a client-side filter or search reads to a $select list.
+
+        Graph returns only the $select fields, so filter_items() would read
+        None for any other field: ``percentComplete eq 100`` with
+        select "id,title" matched nothing, and ``ne 100`` matched every task.
+        None (no $select, all fields) is returned unchanged.
+        """
+        if select is None:
+            return None
+        needed = list(search_fields or ["title"]) if search else []
+        nodes = [cls._filter_parser.parse(cls._quote_bare_dates(filter))] if filter else []
+        while nodes:
+            node = nodes.pop(0)
+            if node is None:
+                continue
+            if node.type_ == "identifier" and node.value and node.value.lower() not in ("true", "false", "null"):
+                needed.append(node.value)
+            nodes += [node.left, node.right, *(node.arguments or [])]
+        return select + [f for f in dict.fromkeys(needed) if f not in select]
+
+    @classmethod
     def filter_items(
         cls,
         items: list,
@@ -428,8 +457,15 @@ class PlannerService:
         rather than a pre-built coroutine. This ensures a fresh coroutine is
         created on each invocation — awaiting the same coroutine twice raises
         ``RuntimeError: cannot reuse already awaited coroutine``.
+
+        A Graph error is raised as the cleaned RuntimeError here, so a caller
+        that awaits this outside with_retry (e.g. update_task's details ETag
+        lookup) cannot leak the raw ODataError (request IDs, timestamp).
         """
-        obj = await get_fn()
+        try:
+            obj = await get_fn()
+        except ODataError as exc:
+            raise RuntimeError(PlannerService.clean_graph_error(exc)) from None
         etag: str | None = obj.additional_data.get("@odata.etag") if obj else None
         if not etag:
             raise ValueError(f"No @odata.etag found on {label}")

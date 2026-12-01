@@ -71,6 +71,15 @@ async def test_refresh_etag_raises_when_missing_key():
         await PlannerService.refresh_etag(AsyncMock(return_value=task), "task 'x'")
 
 
+async def test_refresh_etag_cleans_graph_error(make_odata_error):
+    # Callers may await refresh_etag outside with_retry; the raw ODataError
+    # (request IDs, timestamp) must not reach them.
+    get_fn = AsyncMock(side_effect=make_odata_error(404, "NotFound", "The requested item is not found."))
+    with pytest.raises(RuntimeError) as exc_info:
+        await PlannerService.refresh_etag(get_fn, "task 'x'")
+    assert str(exc_info.value) == "Graph API error (404): The requested item is not found."
+
+
 # ---------------------------------------------------------------------------
 # with_retry
 # ---------------------------------------------------------------------------
