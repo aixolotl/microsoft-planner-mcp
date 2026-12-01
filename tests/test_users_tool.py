@@ -328,16 +328,16 @@ def test_build_id_filter_combined():
 
 @pytest.mark.parametrize("email,expected", [
     ("o'brien@example.com", "userPrincipalName eq 'o''brien@example.com'"),
-    ("x' or id eq 'y@example.com", None),
-], ids=["apostrophe-escaped", "injection-attempt-still-rejected"])
+    # Quote just before the @: the value ends in an escaped pair.
+    ("ob'@example.com", "userPrincipalName eq 'ob''@example.com'"),
+    # No whitespace, so the regex lets it through: only the doubling keeps
+    # "or" / "eq" inside the literal.
+    ("x'or'1'eq'1@example.com", "userPrincipalName eq 'x''or''1''eq''1@example.com'"),
+], ids=["apostrophe-escaped", "apostrophe-before-at", "quote-payload-without-spaces"])
 def test_build_id_filter_email_with_apostrophe(email, expected):
     # An apostrophe is a valid UPN character. It used to be rejected outright;
     # it is now escaped by doubling, which keeps it inside the OData literal.
-    if expected is None:
-        with pytest.raises(ValueError):
-            _build_id_filter(None, [email])
-    else:
-        assert _build_id_filter(None, [email]) == expected
+    assert _build_id_filter(None, [email]) == expected
 
 
 def test_build_id_filter_truncates_at_2048_chars():
@@ -369,6 +369,13 @@ def test_build_id_filter_truncates_at_2048_chars():
         (None, ["alice @example.com"]),
         # Missing @ in email
         (None, ["alice-example.com"]),
+        # Quote payload with spaces
+        (None, ["x' or id eq 'y@example.com"]),
+        # Apostrophe in the domain
+        (None, ["alice@exa'mple.com"]),
+        # Trailing newline ($ with re.match accepted it)
+        (None, ["alice@example.com\n"]),
+        ([_GUID_1 + "\n"], None),
     ],
     ids=[
         "guid-single-quote",
@@ -377,6 +384,10 @@ def test_build_id_filter_truncates_at_2048_chars():
         "email-parentheses",
         "email-spaces",
         "email-no-at-sign",
+        "email-quote-payload-with-spaces",
+        "email-quote-in-domain",
+        "email-trailing-newline",
+        "guid-trailing-newline",
     ],
 )
 def test_build_id_filter_rejects_invalid_input(guids, emails):
