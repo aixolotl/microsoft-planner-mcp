@@ -39,8 +39,10 @@ jobs:
         with:
           python-version: "3.12"
 
+      # --locked fails on a uv.lock out of step with pyproject.toml; --all-groups
+      # installs the otel group too, so its Dependabot bumps are imported here.
       - name: Install dependencies
-        run: uv sync --dev
+        run: uv sync --locked --all-groups
 
       - name: Run tests
         run: uv run pytest -v --doctest-modules --junitxml=junit/test-results.xml 
