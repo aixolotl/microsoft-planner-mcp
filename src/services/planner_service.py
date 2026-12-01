@@ -449,8 +449,15 @@ class PlannerService:
         rather than a pre-built coroutine. This ensures a fresh coroutine is
         created on each invocation — awaiting the same coroutine twice raises
         ``RuntimeError: cannot reuse already awaited coroutine``.
+
+        A Graph error is raised as the cleaned RuntimeError here, so a caller
+        that awaits this outside with_retry (e.g. update_task's details ETag
+        lookup) cannot leak the raw ODataError (request IDs, timestamp).
         """
-        obj = await get_fn()
+        try:
+            obj = await get_fn()
+        except ODataError as exc:
+            raise RuntimeError(PlannerService.clean_graph_error(exc)) from None
         etag: str | None = obj.additional_data.get("@odata.etag") if obj else None
         if not etag:
             raise ValueError(f"No @odata.etag found on {label}")
