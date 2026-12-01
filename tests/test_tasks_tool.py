@@ -196,7 +196,8 @@ SELECT_WITH_FILTER_CASES = pytest.mark.parametrize("kwargs,expected", [
     ({"select": "id", "search": "bug"}, ["id", "title"]),
     ({"select": "id,title", "filter": "title eq 'x'"}, ["id", "title"]),
     ({"select": "*all", "filter": "percentComplete eq 100"}, None),
-], ids=["filter-field-added", "date-and-function", "boolean-literal-not-a-field", "search-adds-title", "already-selected", "star-all-unchanged"])
+    ({"select": "id", "filter": "percent_complete eq 100"}, ["id", "percentComplete"]),
+], ids=["filter-field-added", "date-and-function", "boolean-literal-not-a-field", "search-adds-title", "already-selected", "star-all-unchanged", "canonical-name-sent"])
 
 
 @SELECT_WITH_FILTER_CASES
@@ -207,6 +208,18 @@ async def test_list_my_tasks_selects_filter_fields(kwargs, expected, graph_ctx):
         await list_my_tasks(**kwargs)
 
     assert captured[0].query_parameters.select == expected
+
+
+@pytest.mark.parametrize("select", ["id,title", "*all"], ids=["narrowed-select", "star-all"])
+async def test_list_my_tasks_unknown_filter_field_fails_before_graph(select, graph_ctx):
+    # A narrowed select used to send the unknown name to Graph in $select.
+    graph_client, captured = make_capturing_client()
+
+    with graph_ctx(MODULE, graph_client):
+        with pytest.raises(ValueError, match="Unknown field in filter: 'titel'"):
+            await list_my_tasks(select=select, filter="titel eq 'x'")
+
+    assert captured == []
 
 
 async def test_list_my_tasks_filter_narrows_results(graph_ctx):

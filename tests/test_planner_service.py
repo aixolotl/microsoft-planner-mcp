@@ -477,7 +477,16 @@ def test_filter_unsupported_function_raises():
     ("titel ne 'x'", "titel"),
     ("startswith(titel, 'x')", "titel"),
     ("percentComplete eq 0 and description eq 'x'", "description"),
-], ids=["misspelt-eq", "misspelt-ne", "misspelt-in-function", "detail-field"])
+    # The left side is false for the task, so a per-item check never reached titel.
+    ("percentComplete eq 100 and titel eq 'x'", "titel"),
+    # The left side is true for the task, so a per-item check never reached titel.
+    ("percentComplete ge 0 or titel eq 'x'", "titel"),
+    # SDK attributes that are not task fields (hasattr accepted them).
+    ("serialize ne 'x'", "serialize"),
+    ("additionalData ne null", "additionalData"),
+    ("createdBy/user/id eq 'x'", "createdBy/user/id"),
+], ids=["misspelt-eq", "misspelt-ne", "misspelt-in-function", "detail-field",
+        "and-short-circuit", "or-short-circuit", "sdk-method", "sdk-attribute", "property-path"])
 def test_filter_unknown_field_raises(expr, field):
     # An unknown field used to read as None: eq matched nothing and ne matched
     # everything, with no hint that the field name was wrong.
@@ -486,10 +495,16 @@ def test_filter_unknown_field_raises(expr, field):
         PlannerService.filter_items(tasks, filter=expr)
 
 
-@pytest.mark.parametrize("expr", ["percentComplete eq 0", "PercentComplete eq 0"], ids=["camel-case", "pascal-case"])
+def test_filter_unknown_field_raises_on_empty_list():
+    with pytest.raises(ValueError, match="Unknown field in filter: 'titel'"):
+        PlannerService.filter_items([], filter="titel eq 'x'")
+
+
+@pytest.mark.parametrize("expr", [
+    "percentComplete eq 0", "PercentComplete eq 0", "percent_complete eq 0", "PERCENTCOMPLETE eq 0",
+], ids=["camel-case", "pascal-case", "snake-case", "upper-case"])
 def test_filter_known_field_any_case_still_works(expr):
     task = _make_task()
-    task.percent_complete = 0
     assert PlannerService.filter_items([task], filter=expr) == [task]
 
 
