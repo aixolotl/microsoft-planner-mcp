@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import time
 import uuid
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import fastmcp
 import pytest
@@ -126,7 +126,8 @@ async def test_refresh_token_issued_before_restart_refreshes_after(monkeypatch, 
 
     monkeypatch.setattr(fastmcp.settings, "home", tmp_path / "restarted")
     restarted = make_provider(monkeypatch)
-    upstream = MagicMock()
+    # AsyncMock: FastMCP >=3.4 awaits the upstream client's aclose() after refreshing.
+    upstream = AsyncMock()
     upstream.refresh_token = AsyncMock(
         return_value={"access_token": "entra-at-2", "refresh_token": "entra-rt-2", "expires_in": 3600}
     )
