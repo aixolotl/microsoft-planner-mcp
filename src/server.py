@@ -12,15 +12,14 @@ import logging
 
 import pydantic_core
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_access_token
-from fastmcp.server.middleware import MiddlewareContext
+from fastmcp.server.middleware import CallNext, MiddlewareContext
 from fastmcp.server.middleware.error_handling import ErrorHandlingMiddleware
 from fastmcp.server.middleware.logging import StructuredLoggingMiddleware
 from fastmcp.server.middleware.rate_limiting import SlidingWindowRateLimitingMiddleware
 from fastmcp.server.middleware.response_limiting import ResponseLimitingMiddleware
 from fastmcp.server.middleware.timing import TimingMiddleware
-from fastmcp.exceptions import ToolError
-from fastmcp.server.middleware import CallNext, MiddlewareContext
 from fastmcp.tools.base import ToolResult
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
@@ -63,6 +62,43 @@ mcp = FastMCP(
 # --- Middleware stack (order matters: first added = outermost = runs first on
 #     the way in and last on the way out) ---
 # Docs: https://gofastmcp.com/servers/middleware#built-in-middleware
+
+class ResponseSizeLimitMiddleware(ResponseLimitingMiddleware):
+    """ResponseLimitingMiddleware that returns a tool error instead of truncating."""
+
+    async def on_call_tool(self, context: MiddlewareContext, call_next: CallNext) -> ToolResult:
+        result = await call_next(context)
+        # Every tool here has an output schema, so its result must carry
+        # structuredContent. The parent truncates to text only: clients reject
+        # that ("Tool has an output schema but did not return structured
+        # content") and the text is JSON cut mid-object. A tool error needs no
+        # structured content and tells the model how to ask for less.
+        # Docs: https://modelcontextprotocol.io/specification/2025-06-18/server/tools#structured-content
+        # Measure the data once: a result with structuredContent also carries
+        # the same data as JSON text in content, so measuring the whole
+        # ToolResult would trip at about half of max_size.
+        payload = result.structured_content if result.structured_content is not None else result.content
+        size = len(pydantic_core.to_json(payload, fallback=str))
+        if size > self.max_size:
+            tool = context.message.name
+            logger.warning("Tool %r response is %d bytes, over the %d-byte limit", tool, size, self.max_size)
+            raise ToolError(
+                f"{tool} returned {size:,} bytes, over the {self.max_size:,}-byte limit. "
+                "Narrow the request with select, filter, search or top, where the tool has them."
+            )
+        return result
+
+
+# Rejects tool responses whose data exceeds 500 KB. Microsoft Graph list
+# endpoints (list_tasks, list_my_tasks) can return very large payloads when a
+# plan has many tasks with full field sets. Without this, an oversized response
+# can overflow the LLM's context window, causing the client to error or
+# silently drop content. Added first (outermost) so its ToolError reaches the
+# client as-is: inside ErrorHandlingMiddleware it would become "Internal
+# error: ..." and be logged at ERROR with a traceback, though it is an
+# expected, user-driven condition (logged above at WARNING instead).
+# Docs: https://gofastmcp.com/servers/middleware#response-limiting
+mcp.add_middleware(ResponseSizeLimitMiddleware(max_size=500_000))
 
 # Catches any unhandled exception from all downstream middleware and tools,
 # logs the full stack trace server-side, and converts it to a clean MCP error
@@ -108,33 +144,6 @@ mcp.add_middleware(TimingMiddleware())
 # log aggregators (Datadog, CloudWatch, etc.).
 # Docs: https://gofastmcp.com/servers/middleware#logging
 mcp.add_middleware(StructuredLoggingMiddleware())
-
-class ResponseSizeLimitMiddleware(ResponseLimitingMiddleware):
-    """ResponseLimitingMiddleware that returns a tool error instead of truncating."""
-
-    async def on_call_tool(self, context: MiddlewareContext, call_next: CallNext) -> ToolResult:
-        result = await call_next(context)
-        # Every tool here has an output schema, so its result must carry
-        # structuredContent. The parent truncates to text only: clients reject
-        # that ("Tool has an output schema but did not return structured
-        # content") and the text is JSON cut mid-object. A tool error needs no
-        # structured content and tells the model how to ask for less.
-        # Docs: https://modelcontextprotocol.io/specification/2025-06-18/server/tools#structured-content
-        if len(pydantic_core.to_json(result, fallback=str)) > self.max_size:
-            raise ToolError(
-                f"The response is larger than {self.max_size:,} bytes. Ask for "
-                "fewer fields with select, or fewer items with filter or search."
-            )
-        return result
-
-
-# Rejects tool responses that exceed 500 KB. Microsoft Graph list endpoints
-# (list_tasks, list_my_tasks) can return very large payloads when a plan has
-# many tasks with full field sets. Without this, an oversized response can
-# overflow the LLM's context window, causing the client to error or silently
-# drop content.
-# Docs: https://gofastmcp.com/servers/middleware#response-limiting
-mcp.add_middleware(ResponseSizeLimitMiddleware(max_size=500_000))
 
 mcp.mount(me_router)
 mcp.mount(groups_router)
