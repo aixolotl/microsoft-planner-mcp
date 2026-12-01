@@ -31,12 +31,14 @@ _MAX_FILTER_LEN = 2048
 # Docs: https://datatracker.ietf.org/doc/html/rfc4122
 _GUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 
-# UPN / email: local part @ domain. Rejects OData control characters (single
-# quotes, whitespace, parentheses) that could break or alter the $filter
-# expression. Intentionally permissive on valid chars — the server will reject
-# truly invalid addresses anyway.
-# Docs: https://learn.microsoft.com/en-us/entra/identity/users/groups-dynamic-membership#rules-for-devices
-_EMAIL_RE = re.compile(r"^[^'\s()@]+@[^'\s()@]+$")
+# UPN / email: local part @ domain. A shape check only: one @, no whitespace
+# or parentheses, no apostrophe in the domain. What keeps the value inside the
+# OData literal is the quote doubling in _build_id_filter, so an apostrophe is
+# allowed in the local part (a valid UPN character, e.g. o'brien@contoso.com).
+# Intentionally permissive on valid chars — the server will reject truly
+# invalid addresses anyway.
+# Docs: https://learn.microsoft.com/en-us/graph/api/resources/user (userPrincipalName)
+_EMAIL_RE = re.compile(r"^[^\s()@]+@[^'\s()@]+$")
 
 
 def _build_id_filter(guids: list[str] | None, emails: list[str] | None) -> str:
@@ -51,7 +53,7 @@ def _build_id_filter(guids: list[str] | None, emails: list[str] | None) -> str:
     sep = " or "
 
     for guid in (guids or []):
-        if not _GUID_RE.match(guid):
+        if not _GUID_RE.fullmatch(guid):
             raise ValueError(f"Invalid GUID format: {guid!r}")
         clause = f"id eq '{guid}'"
         needed = len(clause) + (len(sep) if clauses else 0)
@@ -60,9 +62,14 @@ def _build_id_filter(guids: list[str] | None, emails: list[str] | None) -> str:
         clauses.append(clause)
 
     for email in (emails or []):
-        if not _EMAIL_RE.match(email):
+        if not _EMAIL_RE.fullmatch(email):
             raise ValueError(f"Invalid email format: {email!r}")
-        clause = f"userPrincipalName eq '{email}'"
+        # OData string literals escape a quote by doubling it. This is the
+        # injection defence: every quote in the value becomes '', so only the
+        # closing quote below can end the literal. Without it, o'brien@...
+        # would end the literal early and Graph would return 400.
+        # Docs: https://docs.oasis-open.org/odata/odata/v4.01/odata-v4.01-part2-url-conventions.html
+        clause = "userPrincipalName eq '{}'".format(email.replace("'", "''"))
         needed = len(clause) + (len(sep) if clauses else 0)
         if sum(len(c) for c in clauses) + len(sep) * max(len(clauses) - 1, 0) + needed > _MAX_FILTER_LEN:
             break
