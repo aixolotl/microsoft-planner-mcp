@@ -6,21 +6,44 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Update uv.lock only, never pyproject.toml: every version cap there is
+    # deliberate (fastmcp <4, py-key-value-aio <0.5.0, opentelemetry <2.0),
+    # and the default strategy would rewrite the bounds to admit new versions.
+    versioning-strategy: "lockfile-only"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     groups:
       # One PR for all minor/patch bumps; majors get their own PR.
       python-minor-and-patch:
         update-types: ["minor", "patch"]
+    # Backstops for the caps above (lockfile-only already respects them).
+    # Version updates only: a security update may still propose these, so
+    # check src/auth_provider.py before merging one.
     ignore:
-      # Pinned <4 on purpose: src/auth_provider.py mirrors FastMCP's store-key
-      # derivation, so a major release could sign every Redis user out.
+      # src/auth_provider.py mirrors FastMCP's store-key derivation, so a
+      # major release could sign every Redis user out.
       - dependency-name: "fastmcp"
-        update-types: ["version-update:semver-major"]
+        versions: [">=4"]
+      # Provides RedisStore and FernetEncryptionWrapper for the OAuth store;
+      # 0.x, so 0.5 may break it (Dependabot counts 0.4 -> 0.5 as minor).
+      - dependency-name: "py-key-value-aio"
+        versions: [">=0.5.0"]
 
-  # .github/workflows/*.yml (also bumps the SHA-pinned docker/* actions)
+  # .github/workflows/*.yml. SHA-pinned actions carry a "# vX.Y.Z" comment so
+  # Dependabot moves them release to release and updates the comment.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     groups:
-      github-actions:
-        patterns: ["*"]
+      # One PR for minor/patch bumps; majors get their own PR.
+      github-actions-minor-and-patch:
+        update-types: ["minor", "patch"]
