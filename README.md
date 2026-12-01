@@ -555,11 +555,11 @@ The server is built with [FastMCP](https://gofastmcp.com) and uses these key pat
 
 | Middleware | Purpose |
 |---|---|
+| `ResponseSizeLimitMiddleware` | Returns a tool error when a tool's data is above 500 KB (asking for a narrower `select` / `filter` / `search` / `top`) to prevent overflowing LLM context windows. Registered outermost, so the error reaches the client as-is |
 | `ErrorHandlingMiddleware` | Catches unhandled exceptions, logs full traces server-side, returns clean MCP errors |
 | `SlidingWindowRateLimitingMiddleware` | 120 req/min per signed-in user (default), so one agent cannot use up the Microsoft Graph quota; not a server-wide cap |
 | `TimingMiddleware` | Records wall-clock duration for every MCP operation |
 | `StructuredLoggingMiddleware` | Emits one JSON log line per request (method, status, duration, client info) |
-| `ResponseLimitingMiddleware` | Truncates tool responses above 500 KB to prevent overflowing LLM context windows |
 
 **Client logging** — Every tool sends real-time progress messages to the MCP client via [`get_optional_context()`](https://gofastmcp.com/servers/context#via-get_context-function), so users see status updates like *"Fetching tasks…"* and *"Found 12 task(s)"* in their client.
 
