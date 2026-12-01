@@ -186,6 +186,42 @@ async def test_list_my_tasks_select(select_arg, expected, graph_ctx):
     assert captured[0].query_parameters.select == expected
 
 
+# Graph returns only the $select fields, so the fields the client-side filter
+# or search reads must be added to select. Without this, percentComplete reads
+# None: "eq 100" matches nothing and "ne 100" matches completed tasks too.
+SELECT_WITH_FILTER_CASES = pytest.mark.parametrize("kwargs,expected", [
+    ({"select": "id,title", "filter": "percentComplete eq 100"}, ["id", "title", "percentComplete"]),
+    ({"select": "id", "filter": "dueDateTime le 2026-11-30 and startswith(title, 'A')"}, ["id", "dueDateTime", "title"]),
+    ({"select": "id", "filter": "hasDescription eq true"}, ["id", "hasDescription"]),
+    ({"select": "id", "search": "bug"}, ["id", "title"]),
+    ({"select": "id,title", "filter": "title eq 'x'"}, ["id", "title"]),
+    ({"select": "*all", "filter": "percentComplete eq 100"}, None),
+    ({"select": "id", "filter": "percent_complete eq 100"}, ["id", "percentComplete"]),
+], ids=["filter-field-added", "date-and-function", "boolean-literal-not-a-field", "search-adds-title", "already-selected", "star-all-unchanged", "canonical-name-sent"])
+
+
+@SELECT_WITH_FILTER_CASES
+async def test_list_my_tasks_selects_filter_fields(kwargs, expected, graph_ctx):
+    graph_client, captured = make_capturing_client()
+
+    with graph_ctx(MODULE, graph_client):
+        await list_my_tasks(**kwargs)
+
+    assert captured[0].query_parameters.select == expected
+
+
+@pytest.mark.parametrize("select", ["id,title", "*all"], ids=["narrowed-select", "star-all"])
+async def test_list_my_tasks_unknown_filter_field_fails_before_graph(select, graph_ctx):
+    # A narrowed select used to send the unknown name to Graph in $select.
+    graph_client, captured = make_capturing_client()
+
+    with graph_ctx(MODULE, graph_client):
+        with pytest.raises(ValueError, match="Unknown field in filter: 'titel'"):
+            await list_my_tasks(select=select, filter="titel eq 'x'")
+
+    assert captured == []
+
+
 async def test_list_my_tasks_filter_narrows_results(graph_ctx):
     # Client-side filter should remove non-matching tasks from the response.
     # Graph Planner ignores $filter on /me/planner/tasks, so filtering is
@@ -552,6 +588,26 @@ async def test_update_task_uses_explicit_details_etag(graph_ctx):
     assert result is updated
 
 
+@pytest.mark.parametrize("status,code", [
+    (404, "NotFound"),
+    (403, "Forbidden"),
+], ids=["404-not-found", "403-forbidden"])
+async def test_update_task_details_etag_refresh_error_is_cleaned(status, code, graph_ctx, make_odata_error):
+    # The details ETag refresh runs outside with_retry. Without cleaning, the
+    # raw ODataError (request IDs, timestamp) reached the client.
+    graph_client = make_patching_graph_client()
+    graph_client.planner.tasks.by_planner_task_id.return_value.details.get = AsyncMock(
+        side_effect=make_odata_error(status, code, "The requested item is not found.")
+    )
+
+    with graph_ctx(MODULE, graph_client):
+        with pytest.raises(RuntimeError) as exc_info:
+            await update_task("task-1", '"etag-v1"', description="x")
+
+    assert str(exc_info.value) == f"Graph API error ({status}): The requested item is not found."
+    graph_client.planner.tasks.by_planner_task_id.return_value.details.patch.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # update_task — combined standard + detail fields
 # ---------------------------------------------------------------------------
@@ -644,6 +700,16 @@ async def test_list_tasks_select(select_arg, expected, graph_ctx):
 
     with graph_ctx(MODULE, graph_client):
         await list_tasks("plan-1", **select_arg)
+
+    assert captured[0].query_parameters.select == expected
+
+
+@SELECT_WITH_FILTER_CASES
+async def test_list_tasks_selects_filter_fields(kwargs, expected, graph_ctx):
+    graph_client, captured = make_plan_capturing_client()
+
+    with graph_ctx(MODULE, graph_client):
+        await list_tasks("plan-1", **kwargs)
 
     assert captured[0].query_parameters.select == expected
 

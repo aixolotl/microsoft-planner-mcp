@@ -73,6 +73,15 @@ async def test_refresh_etag_raises_when_missing_key():
         await PlannerService.refresh_etag(AsyncMock(return_value=task), "task 'x'")
 
 
+async def test_refresh_etag_cleans_graph_error(make_odata_error):
+    # Callers may await refresh_etag outside with_retry; the raw ODataError
+    # (request IDs, timestamp) must not reach them.
+    get_fn = AsyncMock(side_effect=make_odata_error(404, "NotFound", "The requested item is not found."))
+    with pytest.raises(RuntimeError) as exc_info:
+        await PlannerService.refresh_etag(get_fn, "task 'x'")
+    assert str(exc_info.value) == "Graph API error (404): The requested item is not found."
+
+
 # ---------------------------------------------------------------------------
 # with_retry
 # ---------------------------------------------------------------------------
@@ -463,6 +472,42 @@ def test_filter_unsupported_function_raises():
     tasks = [_make_task()]
     with pytest.raises(ValueError, match="Unsupported filter function"):
         PlannerService.filter_items(tasks, filter="substring(title, 1)")
+
+
+@pytest.mark.parametrize("expr,field", [
+    ("titel eq 'x'", "titel"),
+    ("titel ne 'x'", "titel"),
+    ("startswith(titel, 'x')", "titel"),
+    ("percentComplete eq 0 and description eq 'x'", "description"),
+    # The left side is false for the task, so a per-item check never reached titel.
+    ("percentComplete eq 100 and titel eq 'x'", "titel"),
+    # The left side is true for the task, so a per-item check never reached titel.
+    ("percentComplete ge 0 or titel eq 'x'", "titel"),
+    # SDK attributes that are not task fields (hasattr accepted them).
+    ("serialize ne 'x'", "serialize"),
+    ("additionalData ne null", "additionalData"),
+    ("createdBy/user/id eq 'x'", "createdBy/user/id"),
+], ids=["misspelt-eq", "misspelt-ne", "misspelt-in-function", "detail-field",
+        "and-short-circuit", "or-short-circuit", "sdk-method", "sdk-attribute", "property-path"])
+def test_filter_unknown_field_raises(expr, field):
+    # An unknown field used to read as None: eq matched nothing and ne matched
+    # everything, with no hint that the field name was wrong.
+    tasks = [_make_task()]
+    with pytest.raises(ValueError, match=f"Unknown field in filter: '{field}'"):
+        PlannerService.filter_items(tasks, filter=expr)
+
+
+def test_filter_unknown_field_raises_on_empty_list():
+    with pytest.raises(ValueError, match="Unknown field in filter: 'titel'"):
+        PlannerService.filter_items([], filter="titel eq 'x'")
+
+
+@pytest.mark.parametrize("expr", [
+    "percentComplete eq 0", "PercentComplete eq 0", "percent_complete eq 0", "PERCENTCOMPLETE eq 0",
+], ids=["camel-case", "pascal-case", "snake-case", "upper-case"])
+def test_filter_known_field_any_case_still_works(expr):
+    task = _make_task()
+    assert PlannerService.filter_items([task], filter=expr) == [task]
 
 
 def test_filter_unsupported_operator_raises():

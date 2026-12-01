@@ -326,6 +326,20 @@ def test_build_id_filter_combined():
     assert result == f"id eq '{_GUID_1}' or userPrincipalName eq 'x@y.com'"
 
 
+@pytest.mark.parametrize("email,expected", [
+    ("o'brien@example.com", "userPrincipalName eq 'o''brien@example.com'"),
+    # Quote just before the @: the value ends in an escaped pair.
+    ("ob'@example.com", "userPrincipalName eq 'ob''@example.com'"),
+    # No whitespace, so the regex lets it through: only the doubling keeps
+    # "or" / "eq" inside the literal.
+    ("x'or'1'eq'1@example.com", "userPrincipalName eq 'x''or''1''eq''1@example.com'"),
+], ids=["apostrophe-escaped", "apostrophe-before-at", "quote-payload-without-spaces"])
+def test_build_id_filter_email_with_apostrophe(email, expected):
+    # An apostrophe is a valid UPN character. It used to be rejected outright;
+    # it is now escaped by doubling, which keeps it inside the OData literal.
+    assert _build_id_filter(None, [email]) == expected
+
+
 def test_build_id_filter_truncates_at_2048_chars():
     # Each GUID clause is "id eq 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'" (44 chars).
     # Generate enough GUIDs to exceed 2 048 characters and verify the result is capped.
@@ -349,23 +363,31 @@ def test_build_id_filter_truncates_at_2048_chars():
         (["not-a-guid"], None),
         # Embedded OData operator
         (["id eq '1') or (1 eq 1"], None),
-        # Single quote in email
-        (None, ["alice'@example.com"]),
         # Parentheses in email
         (None, ["alice(@example.com"]),
         # Spaces in email
         (None, ["alice @example.com"]),
         # Missing @ in email
         (None, ["alice-example.com"]),
+        # Quote payload with spaces
+        (None, ["x' or id eq 'y@example.com"]),
+        # Apostrophe in the domain
+        (None, ["alice@exa'mple.com"]),
+        # Trailing newline ($ with re.match accepted it)
+        (None, ["alice@example.com\n"]),
+        ([_GUID_1 + "\n"], None),
     ],
     ids=[
         "guid-single-quote",
         "guid-invalid-format",
         "guid-odata-injection",
-        "email-single-quote",
         "email-parentheses",
         "email-spaces",
         "email-no-at-sign",
+        "email-quote-payload-with-spaces",
+        "email-quote-in-domain",
+        "email-trailing-newline",
+        "guid-trailing-newline",
     ],
 )
 def test_build_id_filter_rejects_invalid_input(guids, emails):

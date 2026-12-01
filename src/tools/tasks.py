@@ -28,21 +28,9 @@ from msgraph.generated.planner.plans.item.tasks.tasks_request_builder import Tas
 
 from ..deps import get_optional_context
 from ..graph_client_manager import graph_client_manager
-from ..services.planner_service import PlannerService
+from ..services.planner_service import TASK_NON_DATA_FIELDS, PlannerService
 
 tasks_router = FastMCP("tasks")
-
-# Fields on PlannerTask that are OData internals or navigation relationships
-# rather than selectable data properties. Excluded from list_task_fields so
-# callers only see fields valid in $select or usable as task attributes.
-# Docs: https://learn.microsoft.com/en-us/graph/api/resources/plannertask#relationships
-_TASK_NON_DATA_FIELDS = frozenset({
-    "@odata.type",
-    "assignedToTaskBoardFormat",  # navigation: board view format
-    "bucketTaskBoardFormat",       # navigation: board view format
-    "progressTaskBoardFormat",     # navigation: board view format
-    "details",                     # navigation: PlannerTaskDetails sub-resource
-})
 
 # Fields on PlannerTaskDetails that are OData internals, not data properties.
 _DETAIL_NON_DATA_FIELDS = frozenset({"@odata.type", "id"})
@@ -142,6 +130,12 @@ async def list_my_tasks(
         if select is not None
         else None
     )
+    # Graph returns only the selected fields; the client-side filter and
+    # search below need theirs too. Without this, a filter on a field left
+    # out of select reads None and returns the wrong tasks.
+    select_fields = PlannerService.select_with_filter_fields(
+        select_fields, filter=filter, search=search, search_fields=["title"]
+    )
 
     async with graph_client_manager.for_user(token.token) as graph_client:
         svc = PlannerService(graph_client)
@@ -225,6 +219,12 @@ async def list_tasks(
         [field.strip() for field in select.split(",") if field.strip()]
         if select is not None
         else None
+    )
+    # Graph returns only the selected fields; the client-side filter and
+    # search below need theirs too. Without this, a filter on a field left
+    # out of select reads None and returns the wrong tasks.
+    select_fields = PlannerService.select_with_filter_fields(
+        select_fields, filter=filter, search=search, search_fields=["title"]
     )
 
     async with graph_client_manager.for_user(token.token) as graph_client:
@@ -545,7 +545,7 @@ async def list_task_fields() -> list[dict]:
     #       https://learn.microsoft.com/en-us/graph/api/resources/plannertaskdetails
     task_names = sorted(
         k for k in PlannerTask().get_field_deserializers()
-        if k not in _TASK_NON_DATA_FIELDS
+        if k not in TASK_NON_DATA_FIELDS
     )
     detail_names = sorted(
         k for k in PlannerTaskDetails().get_field_deserializers()

@@ -25,6 +25,7 @@ from kiota_abstractions.headers_collection import HeadersCollection
 from kiota_serialization_json.json_serialization_writer import JsonSerializationWriter
 from msgraph import GraphServiceClient
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+from msgraph.generated.models.planner_task import PlannerTask
 from msgraph_core.tasks.page_iterator import PageIterator
 from odata_v4_query import ODataFilterParser
 from odata_v4_query.filter_parser import FilterNode
@@ -37,6 +38,29 @@ T = TypeVar("T")
 _BARE_ISO_DATE = re.compile(
     r"(?<![\w.:'-])(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?)(?![\w:'-])"
 )
+
+
+# Fields on PlannerTask that are OData internals or navigation relationships
+# rather than selectable data properties. Excluded from list_task_fields so
+# callers only see fields valid in $select or usable as task attributes.
+# Docs: https://learn.microsoft.com/en-us/graph/api/resources/plannertask#relationships
+TASK_NON_DATA_FIELDS = frozenset({
+    "@odata.type",
+    "assignedToTaskBoardFormat",  # navigation: board view format
+    "bucketTaskBoardFormat",       # navigation: board view format
+    "progressTaskBoardFormat",     # navigation: board view format
+    "details",                     # navigation: PlannerTaskDetails sub-resource
+})
+
+# Task fields a filter may use, keyed by lower-case name without underscores
+# so camelCase, PascalCase and snake_case spellings all map to the canonical
+# camelCase name. Same source as list_task_fields: the SDK's deserializer
+# registry, so the list stays in step with the installed msgraph-sdk.
+_FILTER_FIELDS = {
+    name.lower(): name
+    for name in PlannerTask().get_field_deserializers()
+    if name not in TASK_NON_DATA_FIELDS
+}
 
 
 class PlannerService:
@@ -203,7 +227,8 @@ class PlannerService:
                 return False
             if lower == "null":
                 return None
-            return cls._get_attr(item, node.value)
+            # filter_items() has already checked every field via filter_fields().
+            return cls._get_attr(item, cls.task_field(node.value))
 
         if node.type_ == "function":
             return cls._eval_function(node, item)
@@ -323,6 +348,70 @@ class PlannerService:
             "Supported: eq, ne, gt, ge, lt, le, and, or, not."
         )
 
+    @staticmethod
+    def task_field(name: str) -> str:
+        """Return the canonical camelCase task field for a filter identifier.
+
+        Accepts any case and snake_case (``PercentComplete``,
+        ``percent_complete``). Raises ValueError for a name that is not a task
+        data field: a typo, a details-only field, a property path, or an SDK
+        attribute such as ``serialize``. Without this, such a name read as None,
+        so ``titel eq 'x'`` matched no task and ``titel ne 'x'`` every task.
+        """
+        field = _FILTER_FIELDS.get(name.replace("_", "").lower())
+        if field is None:
+            raise ValueError(
+                f"Unknown field in filter: {name!r}. Use a task field "
+                "from list_task_fields (detailed: false)."
+            )
+        return field
+
+    @classmethod
+    def filter_fields(cls, filter: str | None) -> list[str]:
+        """Return the canonical task fields a filter reads, in order, once each.
+
+        Walks the whole parsed expression, so every identifier is checked
+        before any item is evaluated: ``and``/``or`` short-circuiting, an empty
+        task list or a Graph call cannot skip an unknown field.
+        Raises ValueError for an unknown field or unparsable filter.
+        """
+        if not filter:
+            return []
+        fields: list[str] = []
+        nodes = [cls._filter_parser.parse(cls._quote_bare_dates(filter))]
+        while nodes:
+            node = nodes.pop(0)
+            if node is None:
+                continue
+            if node.type_ == "identifier" and node.value and node.value.lower() not in ("true", "false", "null"):
+                fields.append(cls.task_field(node.value))
+            nodes += [node.left, node.right, *(node.arguments or [])]
+        return list(dict.fromkeys(fields))
+
+    @classmethod
+    def select_with_filter_fields(
+        cls,
+        select: list[str] | None,
+        *,
+        filter: str | None = None,
+        search: str | None = None,
+        search_fields: list[str] | None = None,
+    ) -> list[str] | None:
+        """Add the fields a client-side filter or search reads to a $select list.
+
+        Graph returns only the $select fields, so filter_items() would read
+        None for any other field: ``percentComplete eq 100`` with
+        select "id,title" matched nothing, and ``ne 100`` matched every task.
+        None (no $select, all fields) is returned unchanged.
+        """
+        # Before the select short-circuit, so an unknown field fails before
+        # the Graph call whatever select is.
+        fields = cls.filter_fields(filter)
+        if select is None:
+            return None
+        needed = (list(search_fields or ["title"]) if search else []) + fields
+        return select + [f for f in dict.fromkeys(needed) if f not in select]
+
     @classmethod
     def filter_items(
         cls,
@@ -351,8 +440,12 @@ class PlannerService:
             Filtered list. May be empty.
 
         Raises:
-            ValueError: If the filter expression uses unsupported syntax.
+            ValueError: If the filter expression uses unsupported syntax or
+                a field that is not a task data field.
         """
+        # Before the empty-list return, so an unknown field fails whatever
+        # the plan holds.
+        cls.filter_fields(filter)
         if not items:
             return items
 
@@ -427,8 +520,15 @@ class PlannerService:
         rather than a pre-built coroutine. This ensures a fresh coroutine is
         created on each invocation — awaiting the same coroutine twice raises
         ``RuntimeError: cannot reuse already awaited coroutine``.
+
+        A Graph error is raised as the cleaned RuntimeError here, so a caller
+        that awaits this outside with_retry (e.g. update_task's details ETag
+        lookup) cannot leak the raw ODataError (request IDs, timestamp).
         """
-        obj = await get_fn()
+        try:
+            obj = await get_fn()
+        except ODataError as exc:
+            raise RuntimeError(PlannerService.clean_graph_error(exc)) from None
         etag: str | None = obj.additional_data.get("@odata.etag") if obj else None
         if not etag:
             raise ValueError(f"No @odata.etag found on {label}")
