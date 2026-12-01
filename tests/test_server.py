@@ -11,7 +11,7 @@ from fastmcp.server.middleware.rate_limiting import (
 )
 
 from src.config import settings
-from src.server import mcp
+from src.server import _rate_limit_key, mcp
 
 # Patch at the usage module: src.server binds get_access_token at import, so
 # patching fastmcp.server.dependencies afterwards would not reach it.
@@ -52,6 +52,27 @@ async def test_one_user_at_the_limit_does_not_block_another_user():
     # The other user has sent nothing yet. Before the fix every request shared
     # one "global" bucket, so this call raised RateLimitError.
     await send_as(limiter, "oid-quiet-user")
+
+
+def _token_with(claims: dict) -> MagicMock:
+    token = MagicMock()
+    token.claims = claims
+    return token
+
+
+@pytest.mark.parametrize(
+    "token, expected",
+    [
+        (_token_with({"oid": "o", "sub": "s"}), "o"),
+        (_token_with({"sub": "s"}), "s"),
+        (_token_with({}), "anonymous"),
+        (None, "anonymous"),
+    ],
+    ids=["oid-wins-over-sub", "sub-only", "no-claims", "no-token"],
+)
+def test_rate_limit_key_falls_back_from_oid_to_sub_to_anonymous(token, expected):
+    with patch(f"{MODULE}.get_access_token", return_value=token):
+        assert _rate_limit_key(MagicMock()) == expected
 
 
 async def test_user_over_the_limit_is_still_rejected():

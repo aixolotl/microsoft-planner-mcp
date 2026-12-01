@@ -61,9 +61,10 @@ class Settings(BaseSettings):
     REQUIRE_AUTHORIZATION_CONSENT: bool = True
 
     # Sliding-window rate limit applied per signed-in user. LLM agents can fan out tool
-    # calls rapidly; these caps prevent exhausting the Microsoft Graph throttling
-    # quota (10,000 req/10min per tenant). Without configurable limits, operators
-    # cannot tune the ceiling to match their tenant's usage patterns.
+    # calls rapidly; this cap stops one user's agent from exhausting the Microsoft
+    # Graph throttling quota (10,000 req/10min per tenant). It does not cap total
+    # traffic across users. Without configurable limits, operators cannot tune
+    # the ceiling to match their tenant's usage patterns.
     # Docs: https://gofastmcp.com/servers/middleware#rate-limiting
     RATE_LIMIT_MAX_REQUESTS: PositiveInt = 120
     RATE_LIMIT_WINDOW_MINUTES: PositiveInt = 1

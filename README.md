@@ -556,7 +556,7 @@ The server is built with [FastMCP](https://gofastmcp.com) and uses these key pat
 | Middleware | Purpose |
 |---|---|
 | `ErrorHandlingMiddleware` | Catches unhandled exceptions, logs full traces server-side, returns clean MCP errors |
-| `SlidingWindowRateLimitingMiddleware` | 120 req/min per signed-in user (default) to protect the Microsoft Graph quota |
+| `SlidingWindowRateLimitingMiddleware` | 120 req/min per signed-in user (default), so one agent cannot use up the Microsoft Graph quota; not a server-wide cap |
 | `TimingMiddleware` | Records wall-clock duration for every MCP operation |
 | `StructuredLoggingMiddleware` | Emits one JSON log line per request (method, status, duration, client info) |
 | `ResponseLimitingMiddleware` | Truncates tool responses above 500 KB to prevent overflowing LLM context windows |

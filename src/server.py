@@ -80,8 +80,9 @@ def _rate_limit_key(context: MiddlewareContext) -> str:
 
 # Enforces a configurable sliding-window rate limit per signed-in user. LLM agents can
 # fan out tool calls rapidly (e.g. fetching details for every task in a plan).
-# Without this, an unconstrained agent could exhaust the Microsoft Graph
-# throttling quota (10,000 req/10min per tenant), causing 429s for all users.
+# This stops one runaway agent from eating the Microsoft Graph throttling quota
+# (10,000 req/10min per tenant). It is not a server-wide cap: total traffic is
+# up to (active users x RATE_LIMIT_MAX_REQUESTS), per server instance.
 # Docs: https://gofastmcp.com/servers/middleware#rate-limiting
 mcp.add_middleware(SlidingWindowRateLimitingMiddleware(
     max_requests=settings.RATE_LIMIT_MAX_REQUESTS,
