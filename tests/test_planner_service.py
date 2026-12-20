@@ -404,6 +404,22 @@ def test_filter_not(sample_tasks):
     assert all(not t.title.startswith("Project") for t in result)
 
 
+# -- parentheses --
+
+
+@pytest.mark.parametrize(
+    "expr, expected",
+    [
+        ("startswith(title, 'Project') and (percentComplete eq 0 or percentComplete eq 50)", ["Project Alpha", "Project Beta"]),
+        ("not (percentComplete eq 100)", ["Project Alpha", "Project Beta", "Bug Fix"]),
+        ("((title eq 'Bug Fix'))", ["Bug Fix"]),
+    ],
+)
+def test_filter_parentheses(expr, expected, sample_tasks):
+    result = PlannerService.filter_items(sample_tasks, filter=expr)
+    assert [t.title for t in result] == expected
+
+
 # -- search --
 
 

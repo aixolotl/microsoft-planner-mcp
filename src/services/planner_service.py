@@ -241,6 +241,11 @@ class PlannerService:
         if node.type_ == "operator":
             return cls._eval_operator(node, item)
 
+        # odata-v4-query parses a parenthesized group, ``a and (b or c)``,
+        # as a list node holding the one inner expression.
+        if node.type_ == "list" and len(node.arguments or []) == 1:
+            return cls._eval_node(node.arguments[0], item)
+
         raise ValueError(f"Unsupported filter node type: {node.type_!r}")
 
     @staticmethod
