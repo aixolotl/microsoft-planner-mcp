@@ -253,6 +253,29 @@ def test_filter_eq_string(sample_tasks):
     assert result[0].title == "Project Alpha"
 
 
+@pytest.mark.parametrize(
+    "expr, expected",
+    [
+        # The parser cut the string at the doubled quote and dropped the rest
+        # of the filter, so the percentComplete condition was ignored.
+        ("title ne 'Call O''Brien' and percentComplete eq 100", ["Done"]),
+        ("contains(title,'O''Brien')", ["Call O'Brien"]),
+        ("title eq 'Say \"hi\"'", ['Say "hi"']),
+        ("title eq 'C:\\temp'", ["C:\\temp"]),
+    ],
+    ids=["doubled-quote-and", "doubled-quote-function", "double-quote", "backslash"],
+)
+def test_filter_string_with_quotes_or_backslash(expr, expected):
+    tasks = [
+        _make_task("Call O'Brien"),
+        _make_task('Say "hi"'),
+        _make_task("C:\\temp"),
+        _make_task("Done", 100),
+    ]
+    result = PlannerService.filter_items(tasks, filter=expr)
+    assert [t.title for t in result] == expected
+
+
 def test_filter_eq_string_case_insensitive(sample_tasks):
     # LLM callers may not match case exactly. Case-insensitive comparison
     # ensures ``title eq 'project alpha'`` still matches.

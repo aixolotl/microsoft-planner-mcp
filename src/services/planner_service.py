@@ -244,15 +244,27 @@ class PlannerService:
         raise ValueError(f"Unsupported filter node type: {node.type_!r}")
 
     @staticmethod
-    def _quote_bare_dates(expression: str) -> str:
+    def _escape_string(literal: str) -> str:
+        """Rewrite an OData string literal (``'O''Brien'``) in the parser's escapes (``'O\\'Brien'``).
+
+        OData escapes a quote by doubling it, but the parser only knows
+        backslash escapes and ends a string at any quote, ``'`` or ``"``. It
+        then drops the rest of the filter without an error.
+        """
+        body = literal[1:-1].replace("\\", "\\\\").replace('"', '\\"').replace("''", "\\'")
+        return f"'{body}'"
+
+    @classmethod
+    def _quote_bare_dates(cls, expression: str) -> str:
         """Quote ISO dates written bare (``dueDateTime le 2026-11-30``), outside quoted strings.
 
         The parser reads a bare date as the number 2026 and fails on ``-11``;
-        quoted, it compares as a datetime (``_as_datetime``).
+        quoted, it compares as a datetime (``_as_datetime``). Quoted strings
+        get their escapes rewritten for the parser (``_escape_string``).
         """
         parts = re.split(r"('(?:[^']|'')*')", expression)
         return "".join(
-            part if i % 2 else _BARE_ISO_DATE.sub(r"'\1'", part)
+            cls._escape_string(part) if i % 2 else _BARE_ISO_DATE.sub(r"'\1'", part)
             for i, part in enumerate(parts)
         )
 
